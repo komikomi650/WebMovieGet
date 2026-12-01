@@ -1104,6 +1104,7 @@ class WebMovieDownloaderApp:
                     'quiet': True,
                     'no_warnings': True,
                     'extractor_args': extractor_setting,
+                    'remote_components': ['ejs:github'],
                 }
                 if os.path.isfile(self.cookies_file) and os.path.getsize(self.cookies_file) > 0:
                     ydl_opts_meta['cookiefile'] = self.cookies_file
@@ -1158,6 +1159,7 @@ class WebMovieDownloaderApp:
                         'noplaylist': True,
                         'quiet': True,
                         'no_warnings': True,
+                        'remote_components': ['ejs:github'],
                     }
                 else:
                     base_ydl_opts = {
@@ -1167,6 +1169,7 @@ class WebMovieDownloaderApp:
                         'noplaylist': True,
                         'quiet': True,
                         'no_warnings': True,
+                        'remote_components': ['ejs:github'],
                     }
                 
                 candidates = self._build_ydl_candidates(base_ydl_opts, extractor_setting)
