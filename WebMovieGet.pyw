@@ -116,7 +116,9 @@ I18N = {
         "dialog_finish_success_msg": "ファイルの保存が完了しました！\n（成功 {success}件 / 全体 {total}件）",
         "dialog_finish_fail_title": "失敗",
         "dialog_finish_fail_msg": "保存に失敗しました。詳細ログを確認してください。",
-        "err_bot": "YouTubeによるロボット確認（認証制限）が発生しました。",
+        "log_cookie_file": "cookies.txt を自動検出して使用します。",
+        "log_cookie_browser": "認証制限を回避するため、ブラウザ（{browser}）のCookieを自動読み込みします...",
+        "err_bot": "YouTubeによるロボット確認（認証制限）が発生しました。ブラウザを一度閉じてやり直すか、アプリフォルダに cookies.txt を配置してください。",
         "err_network": "インターネットに接続されていないか、アドレスが間違っています。",
         "err_disconnect": "通信が切断されました。もう一度お試しください。"
     },
@@ -185,7 +187,9 @@ I18N = {
         "dialog_finish_success_msg": "Download complete!\n(Success: {success} / Total: {total})",
         "dialog_finish_fail_title": "Failed",
         "dialog_finish_fail_msg": "Download failed. Please check the log details.",
-        "err_bot": "YouTube bot verification triggered.",
+        "log_cookie_file": "Auto-detected and using cookies.txt.",
+        "log_cookie_browser": "Trying browser cookies ({browser}) automatically...",
+        "err_bot": "YouTube bot verification triggered. Please close your browser and try again, or place cookies.txt in the app folder.",
         "err_network": "Network connection error or invalid address.",
         "err_disconnect": "Connection disconnected. Please try again."
     }
@@ -202,7 +206,9 @@ class WebMovieDownloaderApp:
             base_dir = os.path.dirname(os.path.abspath(__file__))
         except NameError:
             base_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
-        self.config_file = os.path.join(base_dir, "config.json")
+        self.base_dir = base_dir
+        self.config_file = os.path.join(self.base_dir, "config.json")
+        self.cookies_file = os.path.join(self.base_dir, "cookies.txt")
         
         # Load settings from config.json (save_dir, lang, and format)
         self.save_dir, self.current_lang, self.download_format = self.load_config()
@@ -1020,6 +1026,53 @@ class WebMovieDownloaderApp:
         self.download_thread = threading.Thread(target=self.download_worker, daemon=True)
         self.download_thread.start()
 
+    @staticmethod
+    def _is_bot_error(err_msg):
+        """Return True if the error message indicates YouTube bot verification."""
+        lower = err_msg.lower()
+        return (
+            "sign in to confirm you’re not a bot" in lower
+            or "sign in to confirm you're not a bot" in lower
+        )
+
+    @staticmethod
+    def _is_cookie_db_error(err_msg):
+        """Return True if browser cookie extraction failed (missing, locked, or undecryptable)."""
+        lower = err_msg.lower()
+        return any(
+            marker in lower
+            for marker in (
+                "could not copy",
+                "cookies database",
+                "could not find",
+                "failed to decrypt",
+                "dpapi",
+            )
+        )
+
+    def _build_ydl_candidates(self, base_opts, extractor_setting):
+        """Build ordered yt-dlp option sets for automatic cookie resolution."""
+        candidates = []
+        has_cookie_file = (
+            os.path.isfile(self.cookies_file) and os.path.getsize(self.cookies_file) > 0
+        )
+
+        if has_cookie_file:
+            opts_file = dict(base_opts)
+            opts_file["cookiefile"] = self.cookies_file
+            candidates.append(("cookies.txt", opts_file))
+
+        opts_default = dict(base_opts)
+        opts_default["extractor_args"] = extractor_setting
+        candidates.append(("default", opts_default))
+
+        for browser in ("firefox", "edge", "chrome", "brave"):
+            opts_browser = dict(base_opts)
+            opts_browser["cookiesfrombrowser"] = (browser,)
+            candidates.append((browser, opts_browser))
+
+        return candidates
+
     def download_worker(self):
         """Background thread executing the sequential downloads."""
         total_urls = len(self.urls_to_download)
@@ -1030,6 +1083,7 @@ class WebMovieDownloaderApp:
         
         for idx, url in enumerate(self.urls_to_download):
             self.queue.put(("START_ITEM", idx, url, total_urls))
+            title = self.t("title_unknown")
             
             try:
                 # 1. Fetch metadata (Title)
@@ -1051,12 +1105,13 @@ class WebMovieDownloaderApp:
                     'no_warnings': True,
                     'extractor_args': extractor_setting,
                 }
-                title = self.t("title_unknown")
+                if os.path.isfile(self.cookies_file) and os.path.getsize(self.cookies_file) > 0:
+                    ydl_opts_meta['cookiefile'] = self.cookies_file
                 with yt_dlp.YoutubeDL(ydl_opts_meta) as ydl:
                     try:
                         info = ydl.extract_info(url, download=False)
                         title = info.get('title', self.t("title_fetch_failed"))
-                    except Exception as e:
+                    except Exception:
                         # Continue even if metadata retrieval fails
                         pass
                 
@@ -1089,9 +1144,9 @@ class WebMovieDownloaderApp:
                         else:
                             self.queue.put(("MERGING", idx, total_urls))
                 
-                # 2. Start download
+                # 2. Start download with automatic cookie fallback
                 if target_format == "mp3":
-                    ydl_opts = {
+                    base_ydl_opts = {
                         'format': 'bestaudio/best',
                         'outtmpl': os.path.join(self.save_dir, '%(title)s.%(ext)s'),
                         'postprocessors': [{
@@ -1103,33 +1158,60 @@ class WebMovieDownloaderApp:
                         'noplaylist': True,
                         'quiet': True,
                         'no_warnings': True,
-                        'extractor_args': extractor_setting,
                     }
                 else:
-                    ydl_opts = {
+                    base_ydl_opts = {
                         'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
                         'outtmpl': os.path.join(self.save_dir, '%(title)s.%(ext)s'),
                         'progress_hooks': [progress_hook],
                         'noplaylist': True,
                         'quiet': True,
                         'no_warnings': True,
-                        'extractor_args': extractor_setting,
                     }
                 
+                candidates = self._build_ydl_candidates(base_ydl_opts, extractor_setting)
                 filepath = ""
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                last_error = None
+                saw_bot_error = False
+
+                for label, ydl_opts in candidates:
+                    if label == "cookies.txt":
+                        self.queue.put(("LOG", self.t("log_cookie_file"), "info"))
+                    elif label != "default":
+                        self.queue.put(("LOG", self.t("log_cookie_browser", browser=label.capitalize()), "info"))
+
                     try:
-                        info_real = ydl.extract_info(url, download=False)
-                        prepared = ydl.prepare_filename(info_real)
-                        if target_format == "mp3":
-                            filepath = os.path.splitext(prepared)[0] + ".mp3"
-                        else:
-                            filepath = prepared
-                    except Exception:
-                        ext = ".mp3" if target_format == "mp3" else ".mp4"
-                        filepath = os.path.join(self.save_dir, f"{title}{ext}")
-                    
-                    ydl.download([url])
+                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                            try:
+                                info_real = ydl.extract_info(url, download=False)
+                                prepared = ydl.prepare_filename(info_real)
+                                if target_format == "mp3":
+                                    filepath = os.path.splitext(prepared)[0] + ".mp3"
+                                else:
+                                    filepath = prepared
+                            except Exception as meta_err:
+                                if self._is_bot_error(str(meta_err)) or self._is_cookie_db_error(str(meta_err)):
+                                    raise
+                                ext = ".mp3" if target_format == "mp3" else ".mp4"
+                                filepath = os.path.join(self.save_dir, f"{title}{ext}")
+
+                            ydl.download([url])
+                        last_error = None
+                        break
+                    except Exception as attempt_err:
+                        err_text = str(attempt_err)
+                        last_error = attempt_err
+                        if self._is_bot_error(err_text):
+                            saw_bot_error = True
+                            continue
+                        if self._is_cookie_db_error(err_text):
+                            continue
+                        raise
+
+                if last_error is not None:
+                    if saw_bot_error:
+                        raise RuntimeError("Sign in to confirm you're not a bot")
+                    raise last_error
                 
                 success_count += 1
                 self.queue.put(("SUCCESS_ITEM", idx, title, url, filepath))
@@ -1137,7 +1219,7 @@ class WebMovieDownloaderApp:
             except Exception as e:
                 # Clean up error messages for user presentation
                 err_msg = str(e)
-                if "Sign in to confirm you’re not a bot" in err_msg:
+                if self._is_bot_error(err_msg):
                     friendly_err = self.t("err_bot")
                 elif "Unable to download webpage" in err_msg:
                     friendly_err = self.t("err_network")

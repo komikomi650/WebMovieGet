@@ -6,6 +6,7 @@ __pycache__/
 # Config & Personal History
 config.json
 history.json
+cookies.txt
 
 # Media & Temp files
 *.mp4
