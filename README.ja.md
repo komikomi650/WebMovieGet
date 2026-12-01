@@ -15,11 +15,14 @@
 
 ## 必要な動作環境・ツール
 
-本ツールを動かすには、以下の3つの環境設定が必要です。
+本ツールを動かすには、以下の環境設定が必要です。
 
 1. **Python（パイソン）のインストール** (プログラミングを実行するシステム)
 2. **`yt-dlp` ライブラリのインストール** (動画をダウンロードするためのプログラム)
 3. **FFmpeg（エフエフエムペグ）の設置** (高画質な映像と音声を綺麗に結合するためのツール)
+4. **Deno（JavaScript ランタイム）のインストール** (YouTube の JS チャレンジを解決するために推奨: `winget install DenoLand.Deno`)
+
+> 📖 別PCへの新規導入や、既存環境の上書き更新の詳しい手順は [SETUP_GUIDE.ja.md](SETUP_GUIDE.ja.md) もあわせてご覧ください。
 
 ---
 
@@ -85,5 +88,9 @@ pip install -U yt-dlp
 
 ### Q. 「Sign in to confirm you’re not a bot」というエラーが出る
 YouTube側のBot認証（ロボット判定）に引っかかっている状態です。
-本ツールでは自動的に**スマホ公式アプリ通信（iOS/Android/mweb）**に切り替えてアクセスすることで、Bot認証を自動回避する設計になっています。
-もしこのエラーが出た場合は、`yt-dlp` のバージョンが古い可能性がありますので、上記「保存ボタンを押してもダウンロードに失敗する」と同様に `pip install -U yt-dlp` を実行して最新化してください。
+本ツールでは以下の順で **自動的に認証回避・Cookie読み込み** を行います：
+1. アプリと同じフォルダに `cookies.txt` があれば自動で優先使用（Chrome / Edge 起動中でも動作）
+2. 通常モード（`player_client: ['ios', 'android', 'mweb']`）での取得
+3. ブラウザからの自動Cookie読み込み（`firefox` → `edge` → `chrome` → `brave`）
+
+それでも失敗する場合は、Chrome / Edge を一度完全に閉じてやり直すか、拡張機能等で書き出した **`cookies.txt` を `WebMovieGet.pyw` と同じフォルダに配置** してください。あわせて `pip install -U yt-dlp` で `yt-dlp` を最新化し、Deno（`winget install DenoLand.Deno`）が導入されていることもご確認ください。

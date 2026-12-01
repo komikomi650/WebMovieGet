@@ -36,7 +36,7 @@ It packages the raw power of `yt-dlp` and `FFmpeg` into a **sleek, intuitive Win
 ## ✨ Key Features
 
 * **🛡️ Smart Bot & 403 Verification Bypass**  
-  Built-in mobile client spoofing (iOS, Android, mweb) and automated browser cookie integration (Edge, Chrome, Firefox) to smoothly resolve YouTube's *"Sign in to confirm you're not a bot"* challenges.
+  Built-in automatic `cookies.txt` detection, mobile client spoofing (`ios`, `android`, `mweb`), automated browser cookie fallback (`firefox`, `edge`, `chrome`, `brave`), and `ejs:github` remote challenge solving to handle YouTube's *"Sign in to confirm you're not a bot"* checks with zero manual configuration.
 * **📦 Sequential Queue & Batch Download**  
   Paste multiple video URLs or entire playlist links. The app fetches titles, queues them up, and downloads them one by one in the background.
 * **🎥 Crystal Clear 1080p, 4K, 8K & Audio Merging**  
@@ -56,6 +56,12 @@ It packages the raw power of `yt-dlp` and `FFmpeg` into a **sleek, intuitive Win
 * Windows 10 / 11
 * **[Python 3.8+](https://www.python.org/downloads/)** installed
   > ⚠️ **IMPORTANT**: Make sure to check **"Add python.exe to PATH"** at the bottom of the Python installer before installing!
+* **[Deno](https://deno.com/)** (recommended JS runtime for YouTube JS challenge solving):
+  ```cmd
+  winget install DenoLand.Deno
+  ```
+
+> 📖 For detailed steps on both **fresh installation** and **updating an existing installation** on another PC, see [SETUP_GUIDE.md](SETUP_GUIDE.md).
 
 ---
 
@@ -99,11 +105,11 @@ python WebMovieGet.pyw
 ## 🔧 Troubleshooting
 
 ### Q: Download fails or throws "Sign in to confirm you're not a bot"
-Video platforms frequently update their APIs. Run the following command in Command Prompt to update `yt-dlp` to the latest engine:
+Video platforms frequently update their APIs. Run the following command in Command Prompt to update `yt-dlp` to the latest engine, and ensure `Deno` is installed (`winget install DenoLand.Deno`):
 ```cmd
 pip install -U yt-dlp
 ```
-If bot checks persist, enable the **Browser Cookie** setting in the app and select your active browser (Edge / Chrome).
+WebMovieGet automatically checks `cookies.txt` in the app folder first and falls back to browser cookies (`firefox`, `edge`, `chrome`, `brave`). If Chrome or Edge is open, Windows may lock its cookie database — in that case, either close your browser and retry, or place an exported `cookies.txt` next to `WebMovieGet.pyw`.
 
 ### Q: "FFmpeg not found" or downloaded video is low resolution (360p)
 Ensure that `ffmpeg.exe` and `ffprobe.exe` are placed directly in the same folder as `WebMovieGet.pyw`. Without FFmpeg, high-definition streams (1080p+) cannot be muxed with audio.
