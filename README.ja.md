@@ -94,3 +94,20 @@ YouTube側のBot認証（ロボット判定）に引っかかっている状態�
 3. ブラウザからの自動Cookie読み込み（`firefox` → `edge` → `chrome` → `brave`）
 
 それでも失敗する場合は、Chrome / Edge を一度完全に閉じてやり直すか、拡張機能等で書き出した **`cookies.txt` を `WebMovieGet.pyw` と同じフォルダに配置** してください。あわせて `pip install -U yt-dlp` で `yt-dlp` を最新化し、Deno（`winget install DenoLand.Deno`）が導入されていることもご確認ください。
+
+---
+
+## ☕ サポート & Buy Me a Coffee
+
+WebMovieGet で時間を節約できたり、怪しいダウンロードサイトから身を守れたり、動画の保存が少しでも楽になりましたら、今後のメンテナンス支援をご検討いただけると嬉しいです！
+
+<a href="https://buymeacoffee.com/komikomi" target="_blank">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="180">
+</a>
+
+---
+
+## ⚖️ 免責事項 & ライセンス
+
+* **免責事項**: 本ツールは、個人利用・教育目的、および公開メディアの適法なアーカイブ用途のみを目的として設計されています。著作権法および各コンテンツプラットフォームの利用規約を遵守してご利用ください。不正使用によって生じたいかなる問題についても、作成者は一切の責任を負いません。
+* **ライセンス**: [MIT License](LICENSE) のもとで公開されています。
