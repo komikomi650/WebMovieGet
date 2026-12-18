@@ -117,46 +117,85 @@ def probe_mp4(ffprobe_path: str, file_path: str) -> dict[str, Any] | None:
         return None
 
 
+# Safe limits for Japanese HDD recorders / TVs over USB
+MAX_TV_WIDTH = 1920
+MAX_TV_HEIGHT = 1080
+MAX_TV_FILE_BYTES = int(1.95 * 1024 * 1024 * 1024)  # < 2 GiB (safe margin under 2 GB)
+TARGET_TV_BYTES = int(1.85 * 1024 * 1024 * 1024)   # Target cap when rate-limiting long videos
+
+
 def _round_even(val: float, multiple: int = 4) -> int:
     rounded = int(round(val / multiple) * multiple)
     return max(multiple, rounded)
 
 
-def compute_tv_target_resolution(width: int, height: int) -> tuple[int, int] | None:
-    """Return target (width, height) if resizing is needed for TV compatibility, else None."""
+def compute_tv_video_filter(width: int, height: int) -> tuple[str | None, tuple[int, int] | None]:
+    """Return (ffmpeg -vf filter, target (w, h)) so output is <=1920x1080 landscape."""
     if width <= 0 or height <= 0:
-        return None
+        return None, None
 
-    long_side = max(width, height)
-    short_side = min(width, height)
+    # Portrait video (width < height): fit inside 1920x1080 with black pillarbox bars
+    if width < height:
+        vf = (
+            f"scale={MAX_TV_WIDTH}:{MAX_TV_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={MAX_TV_WIDTH}:{MAX_TV_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            "setsar=1"
+        )
+        return vf, (MAX_TV_WIDTH, MAX_TV_HEIGHT)
 
-    # 1) Downscale if exceeding 1080p (e.g. 1440x2560 -> 1080x1920)
-    if long_side > 1920:
-        scale = 1920.0 / long_side
-        return _round_even(width * scale, 4), _round_even(height * scale, 4)
+    # Landscape/square video exceeding 1920x1080
+    if width > MAX_TV_WIDTH or height > MAX_TV_HEIGHT:
+        scale = min(MAX_TV_WIDTH / width, MAX_TV_HEIGHT / height)
+        tw = _round_even(width * scale, 4)
+        th = _round_even(height * scale, 4)
+        return f"scale={tw}:{th}:flags=lanczos,setsar=1", (tw, th)
 
-    # 2) Upscale tiny non-standard resolution (e.g. 202x360 -> 360x640)
-    if short_side < 360:
-        scale = 360.0 / short_side
-        return _round_even(width * scale, 4), _round_even(height * scale, 4)
+    # Tiny or non-mod-4 landscape video
+    if height < 360:
+        scale = 360.0 / height
+        tw = min(MAX_TV_WIDTH, _round_even(width * scale, 4))
+        th = _round_even(height * scale, 4)
+        return f"scale={tw}:{th}:flags=lanczos,setsar=1", (tw, th)
 
-    # 3) Fix non-mod-4 dimensions
     if width % 4 != 0 or height % 4 != 0:
-        return _round_even(width, 4), _round_even(height, 4)
+        tw = _round_even(width, 4)
+        th = _round_even(height, 4)
+        return f"scale={tw}:{th}:flags=lanczos,setsar=1", (tw, th)
 
-    return None
+    return None, None
+
+
+def compute_video_maxrate_kbps(duration_sec: float, audio_kbps: int = 192) -> int:
+    """Compute a capped video bitrate (kbps) so total MP4 stays under 2 GB."""
+    if duration_sec <= 0:
+        return 2000
+    total_kbps = int((TARGET_TV_BYTES * 8) / (duration_sec * 1000))
+    # Leave room for audio + container overhead (~5%)
+    video_kbps = int(total_kbps * 0.95) - audio_kbps
+    return max(350, min(2500, video_kbps))
 
 
 def analyze_tv_compatibility(probe_info: dict[str, Any]) -> dict[str, Any]:
     """Inspect ffprobe metadata and determine required video/audio actions."""
     streams = probe_info.get("streams", [])
+    fmt = probe_info.get("format", {})
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
 
     reasons: list[str] = []
     need_video_encode = False
     need_audio_encode = False
+    vf_filter: str | None = None
     target_res: tuple[int, int] | None = None
+
+    try:
+        file_size = int(fmt.get("size") or 0)
+    except (TypeError, ValueError):
+        file_size = 0
+    try:
+        duration_sec = float(fmt.get("duration") or 0.0)
+    except (TypeError, ValueError):
+        duration_sec = 0.0
 
     if video:
         vcodec = (video.get("codec_name") or "").lower()
@@ -171,10 +210,14 @@ def analyze_tv_compatibility(probe_info: dict[str, Any]) -> dict[str, Any]:
             need_video_encode = True
             reasons.append(f"pix_fmt:{pix_fmt}")
 
-        target_res = compute_tv_target_resolution(width, height)
-        if target_res is not None:
+        vf_filter, target_res = compute_tv_video_filter(width, height)
+        if vf_filter is not None and target_res is not None:
             need_video_encode = True
             reasons.append(f"resolution:{width}x{height}->{target_res[0]}x{target_res[1]}")
+
+        if file_size > MAX_TV_FILE_BYTES:
+            need_video_encode = True
+            reasons.append(f"size:{file_size / (1024**3):.2f}GB>2GB")
 
     if audio:
         acodec = (audio.get("codec_name") or "").lower()
@@ -189,8 +232,11 @@ def analyze_tv_compatibility(probe_info: dict[str, Any]) -> dict[str, Any]:
         "audio_codec": (audio or {}).get("codec_name"),
         "width": int((video or {}).get("width") or 0),
         "height": int((video or {}).get("height") or 0),
+        "duration": duration_sec,
+        "size": file_size,
         "need_video_encode": need_video_encode,
         "need_audio_encode": need_audio_encode,
+        "vf_filter": vf_filter,
         "target_res": target_res,
         "reasons": reasons,
     }
@@ -202,7 +248,7 @@ def convert_mp4_for_tv(
     src_path: str,
     dst_path: str,
 ) -> dict[str, Any]:
-    """Convert or remux src_path into a TV-compatible H.264/AAC MP4 at dst_path."""
+    """Convert or remux src_path into a TV/recorder-compatible H.264/AAC MP4 (<2GB, <=1080p)."""
     probe_info = probe_mp4(ffprobe_path, src_path)
     if not probe_info:
         raise RuntimeError(f"ffprobe failed for: {src_path}")
@@ -220,9 +266,11 @@ def convert_mp4_for_tv(
     cmd = [ffmpeg_path, "-y", "-i", src_path]
 
     if analysis["need_video_encode"]:
-        if analysis["target_res"] is not None:
-            tw, th = analysis["target_res"]
-            cmd.extend(["-vf", f"scale={tw}:{th}:flags=lanczos"])
+        if analysis["vf_filter"]:
+            cmd.extend(["-vf", analysis["vf_filter"]])
+        audio_kbps = 192 if analysis["need_audio_encode"] else 135
+        maxrate_kbps = compute_video_maxrate_kbps(analysis["duration"], audio_kbps=audio_kbps)
+        bufsize_kbps = maxrate_kbps * 2
         cmd.extend(
             [
                 "-c:v",
@@ -230,7 +278,11 @@ def convert_mp4_for_tv(
                 "-preset",
                 "medium",
                 "-crf",
-                "21",
+                "23",
+                "-maxrate",
+                f"{maxrate_kbps}k",
+                "-bufsize",
+                f"{bufsize_kbps}k",
                 "-profile:v",
                 "high",
                 "-level",

@@ -19,11 +19,11 @@ if hasattr(sys.stderr, "reconfigure"):
 
 from tv_compat import (
     analyze_tv_compatibility,
+    compute_video_maxrate_kbps,
     convert_mp4_for_tv,
     find_ffmpeg_tools,
     probe_mp4,
     sanitize_filename_for_tv,
-    unique_output_path,
 )
 
 
@@ -35,10 +35,10 @@ def main() -> int:
         description="Convert MP4 files to TV-compatible H.264/AAC MP4 with clean filenames."
     )
     parser.add_argument(
-        "target_dir",
+        "target_path",
         nargs="?",
         default=default_target,
-        help="Directory containing MP4 files to convert.",
+        help="Directory or MP4 file to convert.",
     )
     parser.add_argument(
         "--out-dir",
@@ -46,10 +46,15 @@ def main() -> int:
         help="Output directory (default: <target_dir>/TV対応済み).",
     )
     parser.add_argument(
+        "--prefix",
+        default="",
+        help="Optional prefix to prepend to output filenames (e.g. 新TV対応_).",
+    )
+    parser.add_argument(
         "--max-len",
         type=int,
         default=40,
-        help="Maximum filename length excluding extension (default: 40).",
+        help="Maximum filename length excluding prefix and extension (default: 40).",
     )
     parser.add_argument(
         "--dry-run",
@@ -63,9 +68,19 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    target_dir = os.path.abspath(args.target_dir)
-    if not os.path.isdir(target_dir):
-        print(f"[ERROR] Target directory not found: {target_dir}", file=sys.stderr)
+    target_path = os.path.abspath(args.target_path)
+    if os.path.isfile(target_path):
+        target_dir = os.path.dirname(target_path)
+        mp4_files = [os.path.basename(target_path)]
+    elif os.path.isdir(target_path):
+        target_dir = target_path
+        mp4_files = sorted(
+            f
+            for f in os.listdir(target_dir)
+            if f.lower().endswith(".mp4") and os.path.isfile(os.path.join(target_dir, f))
+        )
+    else:
+        print(f"[ERROR] Target path not found: {target_path}", file=sys.stderr)
         return 1
 
     out_dir = os.path.abspath(args.out_dir) if args.out_dir else os.path.join(target_dir, "TV対応済み")
@@ -74,11 +89,6 @@ def main() -> int:
         print("[ERROR] ffmpeg.exe / ffprobe.exe not found. Run setup.bat first.", file=sys.stderr)
         return 1
 
-    mp4_files = sorted(
-        f
-        for f in os.listdir(target_dir)
-        if f.lower().endswith(".mp4") and os.path.isfile(os.path.join(target_dir, f))
-    )
     if not mp4_files:
         print(f"[INFO] No MP4 files found in: {target_dir}")
         return 0
@@ -96,7 +106,7 @@ def main() -> int:
     for idx, fname in enumerate(mp4_files, 1):
         src_path = os.path.join(target_dir, fname)
         stem, _ = os.path.splitext(fname)
-        clean_stem = sanitize_filename_for_tv(stem, max_len=args.max_len)
+        clean_stem = f"{args.prefix}{sanitize_filename_for_tv(stem, max_len=args.max_len)}"
 
         # Prevent collisions within the same batch
         candidate_stem = clean_stem
@@ -117,6 +127,10 @@ def main() -> int:
         analysis = analyze_tv_compatibility(probe_info)
         mode = "RE-ENCODE (H.264)" if analysis["need_video_encode"] else "REMUX (faststart)"
         reasons = ", ".join(analysis["reasons"]) if analysis["reasons"] else "already H.264/AAC"
+        if analysis["need_video_encode"]:
+            akbps = 192 if analysis["need_audio_encode"] else 135
+            vkbps = compute_video_maxrate_kbps(analysis["duration"], audio_kbps=akbps)
+            mode = f"{mode} [maxrate={vkbps}k]"
 
         print(f"[{idx}/{len(mp4_files)}] {fname}")
         print(f"  -> {os.path.basename(dst_path)}")
