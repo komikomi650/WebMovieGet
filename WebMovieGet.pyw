@@ -21,6 +21,15 @@ import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from tv_compat import (
+    analyze_tv_compatibility,
+    convert_mp4_for_tv,
+    find_ffmpeg_tools,
+    probe_mp4,
+    sanitize_filename_for_tv,
+    unique_output_path,
+)
+
 # yt_dlpの自動インストール処理（別のPCでインストールされていない場合用）
 try:
     import yt_dlp
@@ -108,6 +117,8 @@ I18N = {
         "log_merging": "動画と音声を綺麗に結合しています...",
         "status_converting_audio": "[{curr}/{total}] 音声を高音質MP3に変換中... しばらくお待ちください",
         "log_converting_audio": "音声データを高音質MP3に変換しています...",
+        "status_tv_converting": "[{curr}/{total}] テレビ再生向け(H.264)に変換しています... しばらくお待ちください",
+        "log_tv_converting": "テレビ再生互換形式（H.264 / faststart）へ最適化しています...",
         "log_success_item": "【保存完了】「{title}」を保存しました！",
         "log_error_item": "【保存失敗】エラー内容: {err}",
         "status_finished_result": "処理終了： {total}件中 {success}件の保存に成功しました！",
@@ -179,6 +190,8 @@ I18N = {
         "log_merging": "Muxing high-definition video and audio streams...",
         "status_converting_audio": "[{curr}/{total}] Converting audio to high-quality MP3... Please wait",
         "log_converting_audio": "Converting audio stream to high-quality MP3...",
+        "status_tv_converting": "[{curr}/{total}] Optimizing for TV playback (H.264)... Please wait",
+        "log_tv_converting": "Optimizing video for TV compatibility (H.264 / faststart)...",
         "log_success_item": "[Completed] Successfully saved: {title}",
         "log_error_item": "[Failed] Error details: {err}",
         "status_finished_result": "Finished: Successfully saved {success} of {total} files!",
@@ -1146,10 +1159,25 @@ class WebMovieDownloaderApp:
                             self.queue.put(("MERGING", idx, total_urls))
                 
                 # 2. Start download with automatic cookie fallback
+                ffmpeg_path, ffprobe_path = find_ffmpeg_tools(self.base_dir)
+                has_known_title = title not in (
+                    self.t("title_unknown"),
+                    self.t("title_fetch_failed"),
+                    "",
+                )
+                if has_known_title:
+                    safe_stem = sanitize_filename_for_tv(title, max_len=40)
+                    target_ext = ".mp3" if target_format == "mp3" else ".mp4"
+                    reserved_path = unique_output_path(self.save_dir, safe_stem, target_ext)
+                    reserved_stem = os.path.splitext(os.path.basename(reserved_path))[0]
+                    outtmpl = os.path.join(self.save_dir, f"{reserved_stem}.%(ext)s")
+                else:
+                    outtmpl = os.path.join(self.save_dir, "%(title)s.%(ext)s")
+
                 if target_format == "mp3":
                     base_ydl_opts = {
                         'format': 'bestaudio/best',
-                        'outtmpl': os.path.join(self.save_dir, '%(title)s.%(ext)s'),
+                        'outtmpl': outtmpl,
                         'postprocessors': [{
                             'key': 'FFmpegExtractAudio',
                             'preferredcodec': 'mp3',
@@ -1163,14 +1191,23 @@ class WebMovieDownloaderApp:
                     }
                 else:
                     base_ydl_opts = {
-                        'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
-                        'outtmpl': os.path.join(self.save_dir, '%(title)s.%(ext)s'),
+                        'format': (
+                            'bestvideo[ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/'
+                            'best[ext=mp4][vcodec^=avc]/'
+                            'bestvideo[ext=mp4]+bestaudio[ext=m4a]/'
+                            'best[ext=mp4]/best'
+                        ),
+                        'merge_output_format': 'mp4',
+                        'outtmpl': outtmpl,
                         'progress_hooks': [progress_hook],
                         'noplaylist': True,
                         'quiet': True,
                         'no_warnings': True,
                         'remote_components': ['ejs:github'],
                     }
+
+                if ffmpeg_path:
+                    base_ydl_opts['ffmpeg_location'] = ffmpeg_path
                 
                 candidates = self._build_ydl_candidates(base_ydl_opts, extractor_setting)
                 filepath = ""
@@ -1215,6 +1252,29 @@ class WebMovieDownloaderApp:
                     if saw_bot_error:
                         raise RuntimeError("Sign in to confirm you're not a bot")
                     raise last_error
+
+                # 3. Ensure TV-compatible filename and H.264/AAC MP4 format
+                if target_format == "mp4" and filepath and os.path.isfile(filepath):
+                    cur_dir = os.path.dirname(filepath)
+                    cur_stem, cur_ext = os.path.splitext(os.path.basename(filepath))
+                    clean_stem = sanitize_filename_for_tv(cur_stem, max_len=40)
+                    if cur_stem != clean_stem:
+                        renamed_path = unique_output_path(cur_dir, clean_stem, cur_ext or ".mp4")
+                        os.replace(filepath, renamed_path)
+                        filepath = renamed_path
+
+                    if ffmpeg_path and ffprobe_path:
+                        probe_info = probe_mp4(ffprobe_path, filepath)
+                        if probe_info:
+                            analysis = analyze_tv_compatibility(probe_info)
+                            if analysis["need_video_encode"] or analysis["need_audio_encode"]:
+                                self.queue.put(("TV_CONVERTING", idx, total_urls))
+                                tmp_tv = os.path.join(
+                                    cur_dir,
+                                    f"{os.path.splitext(os.path.basename(filepath))[0]}.tvtmp.mp4",
+                                )
+                                convert_mp4_for_tv(ffmpeg_path, ffprobe_path, filepath, tmp_tv)
+                                os.replace(tmp_tv, filepath)
                 
                 success_count += 1
                 self.queue.put(("SUCCESS_ITEM", idx, title, url, filepath))
@@ -1304,6 +1364,16 @@ class WebMovieDownloaderApp:
                     fg="#7C3AED"
                 )
                 self.append_log(self.t("log_converting_audio"), "info")
+
+            elif msg_type == "TV_CONVERTING":
+                idx = msg[1]
+                total = msg[2] if len(msg) > 2 else len(self.urls_to_download)
+                self.progress_bar['value'] = 100
+                self.status_label.config(
+                    text=self.t("status_tv_converting", curr=idx+1, total=total), 
+                    fg="#0284C7"
+                )
+                self.append_log(self.t("log_tv_converting"), "info")
                 
             elif msg_type == "SUCCESS_ITEM":
                 _, idx, title, url, filepath = msg
